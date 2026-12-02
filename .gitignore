@@ -23,3 +23,5 @@ wheels/
 .vscode
 
 .idea/
+# Code packages written by the integ tests
+dev/integ_test/yaml_output_folder/*.zip

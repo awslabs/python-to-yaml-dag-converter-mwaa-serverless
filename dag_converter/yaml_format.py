@@ -23,8 +23,8 @@ def build_yaml(cleaned_data: dict[str, Any]) -> str:
         return dumper.represent_dict(data)
 
     def represent_none(dumper, data: None):
-        """Handle NoneType. Use None instead of null"""
-        return dumper.represent_scalar("tag:yaml.org,2002:str", "None")
+        """Write None as null, which YAML loads back as None (a plain None would load as the string "None")"""
+        return dumper.represent_scalar("tag:yaml.org,2002:null", "null")
 
     CustomDumper.add_representer(str, str_presenter)
     CustomDumper.add_representer(dict, dict_presenter)

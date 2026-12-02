@@ -1,11 +1,17 @@
 import functools
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
+from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, fetch_one_handler
+from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
 from airflow.providers.standard.decorators.python import _PythonDecoratedOperator
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 
+from dag_converter.conversion.exceptions import InvalidOperatorError
 from dag_converter.conversion.tasks import (
+    IMPORT_STRING,
+    convert_callable_arguments,
     convert_tasks,
     get_operator_parameters,
     is_importable_callable,
@@ -57,6 +63,22 @@ class TestConvertTasks(unittest.TestCase):
             }
         }
         self.assertEqual(result, expected)
+
+    @patch("dag_converter.conversion.tasks.get_cleanup_dag", side_effect=lambda value: value)
+    @patch("dag_converter.conversion.tasks.get_operator_parameters", return_value=["retries"])
+    def test_only_operator_parameters_are_read(self, mock_get_params, mock_cleanup):
+        """Other attributes can be properties with side effects, such as a SQL operator's hook connecting"""
+        self.mock_validator.validate_field.return_value = True
+        task = Mock(task_id="t", task_type="SQLExecuteQueryOperator", upstream_task_ids=[], retries=3, _is_mapped=False)
+        task.__module__ = "airflow.providers.common.sql.operators.sql"
+        task._BaseOperator__init_kwargs = {"retries": 3}
+        del task._task_module
+        type(task)._hook = PropertyMock(side_effect=AssertionError("connected to the database"))
+        self.mock_dag_object.tasks = [task]
+        with patch("builtins.dir", return_value=["retries", "_hook"]):
+            result = convert_tasks(self.mock_taskflow_parser, self.mock_dag_object, "test.py", self.mock_validator)
+        self.assertEqual(result["t"]["retries"], 3)
+        self.assertNotIn("_hook", result["t"])
 
     @patch("dag_converter.conversion.tasks.get_cleanup_dag")
     @patch("dag_converter.conversion.tasks.handle_python_decorator")
@@ -377,11 +399,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         mock_validator = Mock()
         mock_validator.validate_field.return_value = True
         mock_taskflow_parser = Mock()
-        
+
         # Create DAG with params
         mock_dag = Mock()
         mock_dag.params = {"s3_bucket": "test-bucket", "s3_prefix": "test-prefix"}
-        
+
         # Create task with same params (inherited)
         task = Mock()
         task.task_id = "test_task"
@@ -392,11 +414,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         task.params = {"s3_bucket": "test-bucket", "s3_prefix": "test-prefix"}
         task._BaseOperator__init_kwargs = {}
         del task._task_module
-        
+
         with patch("builtins.dir", return_value=["task_id", "params"]):
             mock_dag.tasks = [task]
             result = convert_tasks(mock_taskflow_parser, mock_dag, "test.py", mock_validator)
-        
+
         # params should be filtered out since they match DAG params
         self.assertNotIn("params", result["test_task"])
 
@@ -407,11 +429,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         mock_validator = Mock()
         mock_validator.validate_field.return_value = True
         mock_taskflow_parser = Mock()
-        
+
         # Create DAG with params
         mock_dag = Mock()
         mock_dag.params = {"s3_bucket": "test-bucket"}
-        
+
         # Create task with different params
         task = Mock()
         task.task_id = "test_task"
@@ -422,11 +444,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         task.params = {"s3_bucket": "different-bucket", "custom_param": "value"}
         task._BaseOperator__init_kwargs = {}
         del task._task_module
-        
+
         with patch("builtins.dir", return_value=["task_id", "params"]):
             mock_dag.tasks = [task]
             result = convert_tasks(mock_taskflow_parser, mock_dag, "test.py", mock_validator)
-        
+
         # params should be kept since they differ from DAG params
         self.assertIn("params", result["test_task"])
         self.assertEqual(result["test_task"]["params"], {"s3_bucket": "different-bucket", "custom_param": "value"})
@@ -438,11 +460,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         mock_validator = Mock()
         mock_validator.validate_field.return_value = True
         mock_taskflow_parser = Mock()
-        
+
         # Create DAG with empty params
         mock_dag = Mock()
         mock_dag.params = {}
-        
+
         # Create task with empty params
         task = Mock()
         task.task_id = "test_task"
@@ -453,11 +475,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         task.params = {}
         task._BaseOperator__init_kwargs = {}
         del task._task_module
-        
+
         with patch("builtins.dir", return_value=["task_id", "params"]):
             mock_dag.tasks = [task]
             result = convert_tasks(mock_taskflow_parser, mock_dag, "test.py", mock_validator)
-        
+
         # empty params should be filtered out
         self.assertNotIn("params", result["test_task"])
 
@@ -468,11 +490,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         mock_validator = Mock()
         mock_validator.validate_field.return_value = True
         mock_taskflow_parser = Mock()
-        
+
         # Create DAG with params
         mock_dag = Mock()
         mock_dag.params = {"s3_bucket": "test-bucket", "s3_prefix": "test-prefix"}
-        
+
         # Create task with identical params in init_kwargs (Airflow auto-adds them)
         task = Mock()
         task.task_id = "test_task"
@@ -483,11 +505,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         task.params = {"s3_bucket": "test-bucket", "s3_prefix": "test-prefix"}
         task._BaseOperator__init_kwargs = {"params": {"s3_bucket": "test-bucket", "s3_prefix": "test-prefix"}}
         del task._task_module
-        
+
         with patch("builtins.dir", return_value=["task_id", "params"]):
             mock_dag.tasks = [task]
             result = convert_tasks(mock_taskflow_parser, mock_dag, "test.py", mock_validator)
-        
+
         # params should be filtered since they match DAG params (not explicitly different)
         self.assertNotIn("params", result["test_task"])
 
@@ -498,11 +520,11 @@ class TestGetOperatorParameters(unittest.TestCase):
         mock_validator = Mock()
         mock_validator.validate_field.return_value = True
         mock_taskflow_parser = Mock()
-        
+
         # Create DAG with params
         mock_dag = Mock()
         mock_dag.params = {"s3_bucket": "dag-bucket"}
-        
+
         # Create task with same key but different value
         task = Mock()
         task.task_id = "test_task"
@@ -513,11 +535,47 @@ class TestGetOperatorParameters(unittest.TestCase):
         task.params = {"s3_bucket": "task-bucket"}
         task._BaseOperator__init_kwargs = {}
         del task._task_module
-        
+
         with patch("builtins.dir", return_value=["task_id", "params"]):
             mock_dag.tasks = [task]
             result = convert_tasks(mock_taskflow_parser, mock_dag, "test.py", mock_validator)
-        
+
         # params should be kept since value differs (task overrides DAG)
         self.assertIn("params", result["test_task"])
         self.assertEqual(result["test_task"]["params"], {"s3_bucket": "task-bucket"})
+
+
+class TestCallableArguments(unittest.TestCase):
+    def test_default_callable_is_left_out(self):
+        task = SQLExecuteQueryOperator(task_id="q", sql="select 1", handler=fetch_all_handler)
+        task_dict = {"operator": "x", "sql": "select 1", "handler": fetch_all_handler}
+        convert_callable_arguments(task_dict, task, "q")
+        self.assertEqual(task_dict, {"operator": "x", "sql": "select 1"})
+
+    def test_other_callables_are_written_in_a_form_dag_factory_imports(self):
+        from dagfactory.utils import cast_with_type
+
+        task = SQLExecuteQueryOperator(task_id="q", sql="select 1", handler=fetch_one_handler)
+        task_dict = {"handler": fetch_one_handler, "output_processor": [fetch_all_handler]}
+        convert_callable_arguments(task_dict, task, "q")
+        self.assertEqual(
+            task_dict["handler"],
+            {"__type__": IMPORT_STRING, "__args__": ["airflow.providers.common.sql.hooks.handlers.fetch_one_handler"]},
+        )
+        # dag-factory calls __type__ mappings while loading the YAML, which gives back the function
+        self.assertIs(cast_with_type(task_dict["handler"]), fetch_one_handler)
+        self.assertEqual(cast_with_type(task_dict["output_processor"]), [fetch_all_handler])
+
+    def test_python_callable_and_callbacks_are_left_as_they_are(self):
+        task = BashOperator(task_id="b", bash_command="echo")
+        task_dict = {"python_callable": fetch_all_handler, "on_failure_callback": [fetch_one_handler, lambda: None]}
+        convert_callable_arguments(task_dict, task, "b")
+        self.assertEqual(task_dict["python_callable"], fetch_all_handler)
+        self.assertEqual(task_dict["on_failure_callback"][0], fetch_one_handler)
+
+    def test_callables_that_cannot_be_imported_fail(self):
+        task = BashOperator(task_id="b", bash_command="echo")
+        for value in (lambda: None, functools.partial(fetch_all_handler, None)):
+            with self.assertRaises(InvalidOperatorError) as ctx:
+                convert_callable_arguments({"handler": value}, task, "b")
+            self.assertIn("Task b: argument handler", str(ctx.exception))

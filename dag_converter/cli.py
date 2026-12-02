@@ -23,7 +23,7 @@ def callback():
 
 def run_in_managed_env(requirements: Path | None) -> None:
     """Re-run the current command inside the conversion environment and exit with its code, unless already in it.
-    Inside the environment ``--requirements`` has already been installed and is ignored."""
+    Inside the environment ``--requirements`` has already been installed."""
     from dag_converter import managed_env
 
     if managed_env.in_managed_env():
@@ -52,10 +52,18 @@ def convert(
     requirements: Annotated[
         Path | None,
         typer.Option(
-            help="requirements.txt with extra packages your Dags import. The conversion environment comes with "
-            f"Python {TARGET_PYTHON} and {DEFAULT_PACKAGES}",
+            help="requirements.txt with extra packages your Dags import; they are bundled in the code package. The "
+            f"conversion environment comes with Python {TARGET_PYTHON} and {DEFAULT_PACKAGES}",
             exists=True,
             dir_okay=False,
+        ),
+    ] = None,
+    include: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="SRC[:DEST] file or folder to add to every code package at DEST (default: SRC's name), for files "
+            "outside the Dag folder such as a separately built tool runtime. Paths to SRC in the YAML point to it. "
+            "Repeatable",
         ),
     ] = None,
     skip_mwaa_serverless_managed_env: Annotated[
@@ -89,15 +97,20 @@ def convert(
         print_warning("Converting with the packages in the current Python environment.")
         if requirements:
             print_warning(
-                "--requirements is ignored with --skip-mwaa-serverless-managed-env; install the packages yourself."
+                "--requirements is not installed with --skip-mwaa-serverless-managed-env; install the packages "
+                "yourself. They are still bundled in the code package."
             )
 
-    from dag_converter.conversion_manager import ConversionManager
+    from dag_converter.airflow_env import isolated_airflow_env
+    from dag_converter.code_package import find_dag_root
 
-    conversion_manager = ConversionManager(s3_bucket=bucket)
-    conversion_manager.start_conversion_process(
-        dag_file_path=input_path, output_dir=output, user_validate=validate, debug=debug
-    )
+    with isolated_airflow_env(find_dag_root(input_path), keep=debug):
+        from dag_converter.conversion_manager import ConversionManager
+
+        conversion_manager = ConversionManager(s3_bucket=bucket, requirements=requirements, includes=include or [])
+        conversion_manager.start_conversion_process(
+            dag_file_path=input_path, output_dir=output, user_validate=validate, debug=debug
+        )
 
 
 @cache_app.command()

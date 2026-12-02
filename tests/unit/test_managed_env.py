@@ -217,7 +217,8 @@ def test_cli_skip_mwaa_serverless_managed_env_converts_in_place(monkeypatch, tmp
     rerun.assert_not_called()
     manager.return_value.start_conversion_process.assert_called_once()
     assert "current Python environment" in output
-    assert "--requirements is ignored" in output
+    assert "still bundled in the code package" in output
+    assert manager.call_args.kwargs["requirements"] == requirements
 
 
 def test_cli_skip_mwaa_serverless_managed_env_needs_airflow(monkeypatch):
