@@ -47,14 +47,18 @@ class TestCli(unittest.TestCase):
         result = runner.invoke(app, ["convert", str(self.sample_dag_path)])
 
         self.assertEqual(result.exit_code, 0)
-        mock_conversion_manager.assert_called_once_with(s3_bucket="")
+        mock_conversion_manager.assert_called_once_with(s3_bucket="", requirements=None, includes=[])
         mock_manager.start_conversion_process.assert_called_once_with(
             dag_file_path=self.sample_dag_path, output_dir=Path("output_yaml/"), user_validate=True, debug=False
         )
 
+    @patch("dag_converter.airflow_env.tempfile.mkdtemp")
     @patch("dag_converter.conversion_manager.ConversionManager")
-    def test_convert_with_all_args(self, mock_conversion_manager):
+    def test_convert_with_all_args(self, mock_conversion_manager, mkdtemp):
         """Test convert command with all arguments specified."""
+        airflow_home = self.temp_path / "airflow_home"
+        airflow_home.mkdir()
+        mkdtemp.return_value = str(airflow_home)
         mock_manager = MagicMock()
         mock_conversion_manager.return_value = mock_manager
 
@@ -76,10 +80,12 @@ class TestCli(unittest.TestCase):
         )
 
         self.assertEqual(result.exit_code, 0)
-        mock_conversion_manager.assert_called_once_with(s3_bucket=bucket_name)
+        mock_conversion_manager.assert_called_once_with(s3_bucket=bucket_name, requirements=None, includes=[])
         mock_manager.start_conversion_process.assert_called_once_with(
             dag_file_path=self.sample_dag_path, output_dir=output_path, user_validate=False, debug=True
         )
+        self.assertIn("Kept the temporary Airflow home", result.output)  # --debug
+        self.assertTrue(airflow_home.exists())
 
     @patch("dag_converter.conversion_manager.ConversionManager")
     def test_convert_with_custom_output_path(self, mock_conversion_manager):
@@ -107,7 +113,7 @@ class TestCli(unittest.TestCase):
         result = runner.invoke(app, ["convert", str(self.sample_dag_path), "--bucket", bucket_name])
 
         self.assertEqual(result.exit_code, 0)
-        mock_conversion_manager.assert_called_once_with(s3_bucket=bucket_name)
+        mock_conversion_manager.assert_called_once_with(s3_bucket=bucket_name, requirements=None, includes=[])
 
     def test_convert_missing_input_path(self):
         """Test convert command fails when input path is missing."""

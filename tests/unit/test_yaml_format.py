@@ -8,6 +8,13 @@ from dag_converter.yaml_format import build_yaml
 
 
 class TestYamlFormat(unittest.TestCase):
+    def test_none_round_trips(self):
+        data = {"d": {"schedule": "None", "profile_config": {"profiles_yml_filepath": None, "args": [None, 1]}}}
+        result = build_yaml(data)
+        self.assertEqual(yaml.safe_load(result), data)
+        self.assertIn("profiles_yml_filepath: null", result)
+        self.assertIn("schedule: None", result)
+
     def test_build_yaml_simple_dict(self):
         """Test YAML formatting of a simple dictionary."""
         data = {"key": "value", "number": 42}
