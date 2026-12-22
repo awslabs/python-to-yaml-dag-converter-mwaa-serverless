@@ -1,0 +1,9 @@
+apache-airflow==3.0.6
+apache-airflow-providers-amazon==9.38.0
+apache-airflow-providers-duckdb==0.2.1
+duckdb==2.0.0
+boto3==1.43.1
+botocore==1.43.1
+dag-factory==1.0.0
+pyyaml
+lz4==4.4.4
