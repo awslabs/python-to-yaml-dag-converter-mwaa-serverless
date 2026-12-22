@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ from typer.testing import CliRunner
 
 from dag_converter.cli import app
 
-runner = CliRunner(env={'NO_COLOR': '1', "TERM": 'dumb'})
+runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
 
 
 class TestCli(unittest.TestCase):
@@ -29,7 +30,10 @@ class TestCli(unittest.TestCase):
 
     def test_convert_command_help(self):
         """Test that the convert command shows help information."""
-        result = runner.invoke(app, ["convert", "--help"])
+        # Wide and plain, so rich neither cuts nor colors the long option names (Typer forces a terminal on GitHub
+        # Actions)
+        with patch("typer.rich_utils.MAX_WIDTH", 200), patch("typer.rich_utils.FORCE_TERMINAL", False):
+            result = runner.invoke(app, ["convert", "--help"])
         self.assertEqual(result.exit_code, 0)
         self.assertIn("Loads Python Dags from input and converts them to YAML Dags", result.output)
         self.assertIn("input_path", result.output.lower())
@@ -37,6 +41,10 @@ class TestCli(unittest.TestCase):
         self.assertIn("--bucket", result.output)
         self.assertIn("--validate", result.output)
         self.assertIn("--debug", result.output)
+        self.assertIn("--requirements", result.output)
+        self.assertIn("--include", result.output)
+        self.assertIn("--skip-mwaa-serverless-managed-env", result.output)
+        self.assertNotIn("--manifest", result.output)
 
     @patch("dag_converter.conversion_manager.ConversionManager")
     def test_convert_with_minimal_args(self, mock_conversion_manager):
@@ -44,7 +52,7 @@ class TestCli(unittest.TestCase):
         mock_manager = MagicMock()
         mock_conversion_manager.return_value = mock_manager
 
-        result = runner.invoke(app, ["convert", str(self.sample_dag_path)])
+        result = runner.invoke(app, ["convert", "--skip-mwaa-serverless-managed-env", str(self.sample_dag_path)])
 
         self.assertEqual(result.exit_code, 0)
         mock_conversion_manager.assert_called_once_with(s3_bucket="")
@@ -65,6 +73,7 @@ class TestCli(unittest.TestCase):
             app,
             [
                 "convert",
+                "--skip-mwaa-serverless-managed-env",
                 str(self.sample_dag_path),
                 "--output",
                 str(output_path),
@@ -89,7 +98,16 @@ class TestCli(unittest.TestCase):
 
         custom_output = self.temp_path / "my_yaml_output"
 
-        result = runner.invoke(app, ["convert", str(self.sample_dag_path), "--output", str(custom_output)])
+        result = runner.invoke(
+            app,
+            [
+                "convert",
+                "--skip-mwaa-serverless-managed-env",
+                str(self.sample_dag_path),
+                "--output",
+                str(custom_output),
+            ],
+        )
 
         self.assertEqual(result.exit_code, 0)
         mock_manager.start_conversion_process.assert_called_once_with(
@@ -104,7 +122,9 @@ class TestCli(unittest.TestCase):
 
         bucket_name = "my-test-bucket"
 
-        result = runner.invoke(app, ["convert", str(self.sample_dag_path), "--bucket", bucket_name])
+        result = runner.invoke(
+            app, ["convert", "--skip-mwaa-serverless-managed-env", str(self.sample_dag_path), "--bucket", bucket_name]
+        )
 
         self.assertEqual(result.exit_code, 0)
         mock_conversion_manager.assert_called_once_with(s3_bucket=bucket_name)
@@ -121,7 +141,7 @@ class TestCli(unittest.TestCase):
         """Test convert command with non-existent input path."""
         nonexistent_path = "/path/that/does/not/exist.py"
 
-        runner.invoke(app, ["convert", nonexistent_path])
+        runner.invoke(app, ["convert", "--skip-mwaa-serverless-managed-env", nonexistent_path])
 
         # The command should still execute (path validation happens in ConversionManager)
         # but we expect it to fail during execution, not during argument parsing
@@ -134,7 +154,7 @@ class TestCli(unittest.TestCase):
         mock_conversion_manager.return_value = mock_manager
 
         # Use the temp directory as input
-        result = runner.invoke(app, ["convert", str(self.temp_path)])
+        result = runner.invoke(app, ["convert", "--skip-mwaa-serverless-managed-env", str(self.temp_path)])
 
         self.assertEqual(result.exit_code, 0)
         mock_manager.start_conversion_process.assert_called_once_with(
@@ -148,7 +168,7 @@ class TestCli(unittest.TestCase):
         mock_manager.start_conversion_process.side_effect = Exception("Test exception")
         mock_conversion_manager.return_value = mock_manager
 
-        result = runner.invoke(app, ["convert", str(self.sample_dag_path)])
+        result = runner.invoke(app, ["convert", "--skip-mwaa-serverless-managed-env", str(self.sample_dag_path)])
 
         # The CLI should propagate the exception
         self.assertNotEqual(result.exit_code, 0)
@@ -163,7 +183,9 @@ class TestCli(unittest.TestCase):
         input_path_str = str(self.sample_dag_path)
         output_path_str = str(self.temp_path / "output")
 
-        result = runner.invoke(app, ["convert", input_path_str, "--output", output_path_str])
+        result = runner.invoke(
+            app, ["convert", "--skip-mwaa-serverless-managed-env", input_path_str, "--output", output_path_str]
+        )
 
         self.assertEqual(result.exit_code, 0)
 
@@ -171,3 +193,121 @@ class TestCli(unittest.TestCase):
         call_args = mock_manager.start_conversion_process.call_args
         self.assertIsInstance(call_args.kwargs["dag_file_path"], Path)
         self.assertIsInstance(call_args.kwargs["output_dir"], Path)
+
+    def test_skip_mwaa_serverless_managed_env_rejects_code_package_options(self):
+        for extra in (["--requirements", "requirements.txt"], ["--include", "lib"], ["--exclude", "tests"]):
+            with patch("dag_converter.conversion_manager.ConversionManager") as mock_conversion_manager:
+                result = runner.invoke(
+                    app, ["convert", "--skip-mwaa-serverless-managed-env", str(self.sample_dag_path), *extra]
+                )
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn("--skip-mwaa-serverless-managed-env", result.output)
+            mock_conversion_manager.assert_not_called()
+
+    @patch.dict(os.environ, {"DAG_CONVERTER_IN_CONTAINER": "1"})
+    @patch("dag_converter.cli.IMAGE_MARKER")
+    @patch("dag_converter.conversion_manager.ConversionManager")
+    def test_convert_in_container(self, mock_conversion_manager, mock_marker):
+        mock_marker.is_file.return_value = True
+        result = runner.invoke(
+            app,
+            [
+                "convert",
+                "/mnt/dags",
+                "--output",
+                "/mnt/output",
+                "--requirements",
+                "/mnt/requirements/requirements.txt",
+                "--include",
+                "/mnt/include/0:lib",
+                "--include",
+                "/mnt/include/1/run.sh:bin/run.sh",
+                "--exclude",
+                "tests",
+                "--no-validate",
+            ],
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("isn't the conversion container", result.output)
+        mock_conversion_manager.assert_called_once_with(
+            s3_bucket=None,
+            code_package=True,
+            requirements=Path("/mnt/requirements/requirements.txt"),
+            includes=["/mnt/include/0:lib", "/mnt/include/1/run.sh:bin/run.sh"],
+            excludes=["tests"],
+            manifest=Path("/mnt/output/.dag-converter-manifest.json"),
+        )
+        mock_conversion_manager.return_value.start_conversion_process.assert_called_once_with(
+            dag_file_path=Path("/mnt/dags"),
+            output_dir=Path("/mnt/output"),
+            user_validate=False,
+            debug=False,
+        )
+
+    @patch.dict(os.environ, {"DAG_CONVERTER_IN_CONTAINER": "1"})
+    @patch("dag_converter.cli.IMAGE_MARKER")
+    @patch("dag_converter.conversion_manager.ConversionManager")
+    def test_convert_in_container_defaults(self, mock_conversion_manager, mock_marker):
+        mock_marker.is_file.return_value = True
+        result = runner.invoke(app, ["convert", "/mnt/dags/a.py", "--bucket", "ignored"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        mock_conversion_manager.assert_called_once_with(
+            s3_bucket=None,
+            code_package=True,
+            requirements=None,
+            includes=[],
+            excludes=[],
+            manifest=Path("output_yaml/.dag-converter-manifest.json"),
+        )
+
+    @patch.dict(os.environ, {"DAG_CONVERTER_IN_CONTAINER": "1"})
+    @patch("dag_converter.cli.IMAGE_MARKER")
+    @patch("dag_converter.conversion_manager.ConversionManager")
+    def test_convert_in_container_env_on_host_warns(self, mock_conversion_manager, mock_marker):
+        mock_marker.is_file.return_value = False
+        result = runner.invoke(app, ["convert", "dags/", "--bucket", "b"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("isn't the conversion container", result.output)
+        mock_conversion_manager.assert_called_once()
+
+    @patch.dict(os.environ, {"DAG_CONVERTER_IN_CONTAINER": ""})
+    @patch("dag_converter.conversion_manager.ConversionManager")
+    @patch("dag_converter.container.run_conversion")
+    def test_convert_default_runs_container(self, mock_run_conversion, mock_conversion_manager):
+        result = runner.invoke(
+            app,
+            [
+                "convert",
+                str(self.sample_dag_path),
+                "--bucket",
+                "b",
+                "--requirements",
+                "r.txt",
+                "--include",
+                "x:y",
+                "--exclude",
+                "*.csv",
+                "--debug",
+            ],
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        mock_run_conversion.assert_called_once_with(
+            self.sample_dag_path, Path("output_yaml/"), "b", True, True, Path("r.txt"), ["x:y"], ["*.csv"]
+        )
+        mock_conversion_manager.assert_not_called()
+
+    @patch.dict(os.environ, {"DAG_CONVERTER_IN_CONTAINER": ""})
+    @patch("dag_converter.container.run_conversion")
+    def test_convert_container_error_exits_nonzero(self, mock_run_conversion):
+        from dag_converter.container import ContainerError
+
+        mock_run_conversion.side_effect = ContainerError("The conversion failed in the container (exit code 3)")
+
+        result = runner.invoke(app, ["convert", str(self.sample_dag_path)])
+
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("exit code 3", result.output)

@@ -60,3 +60,62 @@ jobs:
 
     - name: Run tests
       run: hatch run dev:integ-test
+
+  Container-Tests:
+    runs-on: ubuntu-latest
+    needs: Unit-Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    env:
+      DAG_CONVERTER_CONTAINER_RUNTIME: ${{ matrix.runtime }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v6
+      with:
+        version: "0.8.19"
+
+    - name: Convert the sample project in the container
+      working-directory: dev/integ_test/code_package_project
+      run: |
+        uv run dag-converter convert dags --output "$RUNNER_TEMP/out" --requirements requirements.txt --exclude notes.txt
+        # A Dag file is packaged alone, so it fails without the helper package next to it. (! ...) fails the step,
+        # unlike a bare ! under bash -e
+        (! uv run dag-converter convert dags/regional_reports.py --output "$RUNNER_TEMP/file-out" > alone.log 2>&1)
+        grep -q "No module named 'common'" alone.log
+        # With what it uses included; a second run reuses the image
+        uv run dag-converter convert dags/regional_reports.py --output "$RUNNER_TEMP/file-out" \
+          --requirements requirements.txt --include dags/common --include dags/configs --include dags/scripts \
+          --include dags/templates --include dags/python3-virtualenv | tee run.log
+        (! grep -q "Building the conversion image" run.log)
+
+    - name: Check the output and the image
+      run: |
+        set -x
+        for out in "$RUNNER_TEMP/out" "$RUNNER_TEMP/file-out"; do
+          for dag in report_us_east_1 report_eu_west_1; do
+            test -s "$out/$dag.yaml"
+            unzip -Z1 "$out/$dag.zip" > files.txt
+            grep -qx "regional_reports.py" files.txt
+            grep -qx "common/utils.py" files.txt
+            grep -qx "humanize/__init__.py" files.txt
+            # The service's own packages are not bundled
+            (! grep -q "^airflow/\|^boto3/" files.txt)
+            (! grep -qx "notes.txt" files.txt)
+          done
+        done
+        # Only the folder conversion has the rest of the Dag folder
+        unzip -Z1 "$RUNNER_TEMP/out/report_us_east_1.zip" | grep -qx "unused_helper.py"
+        (! unzip -Z1 "$RUNNER_TEMP/file-out/report_us_east_1.zip" | grep -qx "unused_helper.py")
+        # The container ran as the caller, so the output is theirs
+        test -z "$(find "$RUNNER_TEMP/out" "$RUNNER_TEMP/file-out" ! -user "$(id -u)")"
+        tag=$(${{ matrix.runtime }} images --format '{{.Repository}}:{{.Tag}}' --filter reference=localhost/dag-converter | head -n 1)
+        ${{ matrix.runtime }} run --rm --entrypoint /opt/venv/bin/pip "$tag" freeze > freeze.txt
+        for pin in apache-airflow==3.0.6 apache-airflow-providers-amazon==9.38.0 dag-factory==1.0.0 boto3==1.43.1; do
+          grep -ix "$pin" freeze.txt
+        done
