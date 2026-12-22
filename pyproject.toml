@@ -63,6 +63,8 @@ path = "dag_converter/__init__.py"
 [tool.hatch.envs.dev]
 installer = "uv"
 dependencies = [
+    # The code package integ test installs requirements with pip
+    "pip",
     "opensearch-py==3.0.0",
     # Providers used by the integ test Dags
     "apache-airflow-providers-apache-hive==9.7.1",
